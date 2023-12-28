@@ -16,6 +16,15 @@
 
 cmake_minimum_required(VERSION 3.14...4.2)
 
+cmake_policy(SET CMP0074 NEW)
+
+option(HUNTER_ENABLED "Enables Hunter package manager support." ON)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_CURRENT_SOURCE_DIR}/CMake")
+set(CMAKE_ALLOW_LOOSE_LOOP_CONSTRUCTS true)
+
+include(Hunter/HunterInit)
+
 set(PNGLIB_MAJOR 1)
 set(PNGLIB_MINOR 6)
 set(PNGLIB_REVISION 58)
@@ -72,6 +81,7 @@ endif()
 # Allow the users to switch on/off various library build types.
 option(PNG_SHARED "Build libpng as a shared library" ON)
 option(PNG_STATIC "Build libpng as a static library" ON)
+option(PNG_DISABLE_AWK "Disable AWK based scripts code generation" OFF)
 if(APPLE)
   option(PNG_FRAMEWORK "Build libpng as a framework bundle" ON)
 else()
@@ -138,8 +148,15 @@ if(PNG_BUILD_ZLIB)
 endif()
 
 # Find the zlib library.
-find_package(ZLIB REQUIRED)
-set(PNG_LINK_LIBRARIES ZLIB::ZLIB)
+if(HUNTER_ENABLED)
+  hunter_add_package(ZLIB)
+  find_package(ZLIB CONFIG REQUIRED)
+  set(PNG_LINK_LIBRARIES ZLIB::ZLIBSTATIC)
+  get_target_property(ZLIB_INCLUDE_DIRS ZLIB::ZLIBSTATIC INTERFACE_INCLUDE_DIRECTORIES)
+else()
+  find_package(ZLIB REQUIRED)
+  set(PNG_LINK_LIBRARIES ZLIB::ZLIB)
+endif()
 
 # Find the math library (unless we already know it's not available or
 # not needed).
@@ -444,7 +461,7 @@ endif()
 # Include the internal module PNGCheckLibconf.cmake
 include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/cmake/PNGCheckLibconf.cmake")
 
-if(NOT PNG_LIBCONF_HEADER STREQUAL "")
+if(NOT PNG_LIBCONF_HEADER STREQUAL "" AND NOT PNG_DISABLE_AWK)
   # Configure libpng with the user-defined pnglibconf.h file.
   png_check_libconf(HEADER "${PNG_LIBCONF_HEADER}")
   configure_file("${PNG_LIBCONF_HEADER}"
@@ -586,7 +603,7 @@ set(libpng_private_hdrs
     pnginfo.h
     pngstruct.h
 )
-if(AWK)
+if(AWK AND NOT PNG_DISABLE_AWK)
   list(APPEND libpng_private_hdrs "${CMAKE_CURRENT_BINARY_DIR}/pngprefix.h")
 endif()
 set(libpng_sources
@@ -999,7 +1016,7 @@ if(PNG_TESTS AND PNG_SHARED)
                FILES ${PNGSUITE_PNGS})
 endif()
 
-if(PNG_SHARED AND PNG_TOOLS)
+if(((PNG_SHARED AND NOT HUNTER_ENABLED) OR (BUILD_SHARED_LIBS AND HUNTER_ENABLED)) AND PNG_TOOLS)
   add_executable(pngfix ${pngfix_sources})
   target_link_libraries(pngfix
                         PRIVATE png_shared)
