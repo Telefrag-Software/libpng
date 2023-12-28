@@ -1,0 +1,14 @@
+include_guard()
+
+hunter_config(ZLIB
+	URL "https://codeload.github.com/madler/zlib/zip/tags/v1.3.1.2"
+	VERSION "1.3.1.2"
+	SHA1 "7a93d599baf1c6983357e241f2571bf6860512b0"
+	CMAKE_ARGS
+		ZLIB_BUILD_TESTING=OFF
+		ZLIB_BUILD_SHARED=OFF
+		ZLIB_BUILD_STATIC=ON
+		ZLIB_BUILD_MINIZIP=OFF
+		ZLIB_INSTALL=ON
+		ZLIB_PREFIX=OFF
+)

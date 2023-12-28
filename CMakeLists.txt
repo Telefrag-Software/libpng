@@ -16,11 +16,20 @@
 
 cmake_minimum_required(VERSION 3.14...4.2)
 
+cmake_policy(SET CMP0074 NEW)
+
+option(HUNTER_ENABLED "Enables Hunter package manager support." ON)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+list(INSERT CMAKE_MODULE_PATH 0 "${CMAKE_CURRENT_SOURCE_DIR}/CMake")
+set(CMAKE_ALLOW_LOOSE_LOOP_CONSTRUCTS true)
+
+include(Hunter/HunterInit)
+
 set(PNGLIB_MAJOR 1)
 set(PNGLIB_MINOR 6)
-set(PNGLIB_REVISION 54)
-#set(PNGLIB_SUBREVISION 0)
-set(PNGLIB_SUBREVISION "git")
+set(PNGLIB_REVISION 53)
+set(PNGLIB_SUBREVISION 1)
+#set(PNGLIB_SUBREVISION "git")
 set(PNGLIB_VERSION ${PNGLIB_MAJOR}.${PNGLIB_MINOR}.${PNGLIB_REVISION})
 set(PNGLIB_ABI_VERSION ${PNGLIB_MAJOR}${PNGLIB_MINOR})
 set(PNGLIB_SHARED_VERSION ${PNGLIB_ABI_VERSION}.${PNGLIB_REVISION}.${PNGLIB_SUBREVISION})
@@ -72,6 +81,7 @@ endif()
 # Allow the users to switch on/off various library build types.
 option(PNG_SHARED "Build libpng as a shared library" ON)
 option(PNG_STATIC "Build libpng as a static library" ON)
+option(PNG_DISABLE_AWK "Disable AWK based scripts code generation" OFF)
 if(APPLE)
   option(PNG_FRAMEWORK "Build libpng as a framework bundle" ON)
 else()
@@ -138,8 +148,14 @@ if(PNG_BUILD_ZLIB)
 endif()
 
 # Find the zlib library.
-find_package(ZLIB REQUIRED)
-set(PNG_LINK_LIBRARIES ZLIB::ZLIB)
+if(HUNTER_ENABLED)
+  hunter_add_package(ZLIB)
+  find_package(ZLIB CONFIG REQUIRED)
+  set(PNG_LINK_LIBRARIES ZLIB::ZLIBSTATIC)
+else()
+  find_package(ZLIB REQUIRED)
+  set(PNG_LINK_LIBRARIES ZLIB::ZLIB)
+endif()
 
 # Find the math library (unless we already know it's not available or
 # not needed).
@@ -444,7 +460,7 @@ endif()
 # Include the internal module PNGCheckLibconf.cmake
 include("${CMAKE_CURRENT_SOURCE_DIR}/scripts/cmake/PNGCheckLibconf.cmake")
 
-if(NOT PNG_LIBCONF_HEADER STREQUAL "")
+if(NOT PNG_LIBCONF_HEADER STREQUAL "" AND NOT PNG_DISABLE_AWK)
   # Configure libpng with the user-defined pnglibconf.h file.
   png_check_libconf(HEADER "${PNG_LIBCONF_HEADER}")
   configure_file("${PNG_LIBCONF_HEADER}"
@@ -586,7 +602,7 @@ set(libpng_private_hdrs
     pnginfo.h
     pngstruct.h
 )
-if(AWK)
+if(AWK AND NOT PNG_DISABLE_AWK)
   list(APPEND libpng_private_hdrs "${CMAKE_CURRENT_BINARY_DIR}/pngprefix.h")
 endif()
 set(libpng_sources
@@ -935,10 +951,11 @@ if(PNG_TESTS AND PNG_SHARED)
                FILES ${PNGSUITE_PNGS})
 endif()
 
-if(PNG_SHARED AND PNG_TOOLS)
+if(((PNG_SHARED AND NOT HUNTER_ENABLED) OR (BUILD_SHARED_LIBS AND HUNTER_ENABLED)) AND PNG_TOOLS)
   add_executable(pngfix ${pngfix_sources})
   target_link_libraries(pngfix
                         PRIVATE png_shared)
+
   set(PNG_BIN_TARGETS pngfix)
 
   add_executable(png-fix-itxt ${png_fix_itxt_sources})
@@ -1015,102 +1032,151 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/scripts/cmake/gensrc.cmake.in"
                "${CMAKE_CURRENT_BINARY_DIR}/scripts/cmake/gensrc.cmake"
                @ONLY)
 
-# libpng is a library so default to 'lib'
-if(NOT DEFINED CMAKE_INSTALL_LIBDIR)
-  set(CMAKE_INSTALL_LIBDIR lib)
-endif()
+if(HUNTER_ENABLED)
+  set(CONFIG_INSTALL_DIR "lib/cmake/${PROJECT_NAME}")
+  set(INCLUDE_INSTALL_DIR "include")
+  set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  set(VERSION_CONFIG "${GENERATED_DIR}/${PROJECT_NAME}ConfigVersion.cmake")
+  set(PROJECT_CONFIG "${GENERATED_DIR}/${PROJECT_NAME}Config.cmake")
+  set(TARGETS_EXPORT_NAME "${PROJECT_NAME}Targets")
+  set(NAMESPACE "${PROJECT_NAME}::")
 
-# Create pkgconfig files.
-# We use the same files like ./configure, so we have to set its vars.
-# Only do this on Windows for Cygwin - the files don't make much sense
-# outside of a UNIX look-alike.
-if(NOT WIN32 OR CYGWIN OR MINGW)
-  set(prefix "${CMAKE_INSTALL_PREFIX}")
-  set(exec_prefix "${CMAKE_INSTALL_PREFIX}")
-  set(libdir "${CMAKE_INSTALL_FULL_LIBDIR}")
-  set(includedir "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
-  set(LIBS "-lz -lm")
-  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libpng.pc.in"
-                 "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}.pc"
-                 @ONLY)
-  create_symlink(libpng.pc FILE libpng${PNGLIB_ABI_VERSION}.pc)
-  configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libpng-config.in"
-                 "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
-                 @ONLY)
-  create_symlink(libpng-config FILE libpng${PNGLIB_ABI_VERSION}-config)
-endif()
+  include(CMakePackageConfigHelpers)
 
-# Install.
-if(NOT SKIP_INSTALL_LIBRARIES AND NOT SKIP_INSTALL_ALL)
-  install(TARGETS ${PNG_LIBRARY_TARGETS}
-          EXPORT libpng
-          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-          LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-          ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
-          FRAMEWORK DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+  write_basic_package_version_file(
+    "${VERSION_CONFIG}" COMPATIBILITY SameMajorVersion
+  )
+
+  configure_file("CMake/Config.cmake.in" "${PROJECT_CONFIG}" @ONLY)
 
   if(PNG_SHARED)
-    # Create a symlink for libpng.dll.a => libpng16.dll.a on Cygwin
-    if(NOT WIN32 OR CYGWIN OR MINGW)
-      create_symlink(libpng${CMAKE_SHARED_LIBRARY_SUFFIX} TARGET png_shared)
-      install(FILES "$<TARGET_LINKER_FILE_DIR:png_shared>/libpng${CMAKE_SHARED_LIBRARY_SUFFIX}"
-              DESTINATION "${CMAKE_INSTALL_LIBDIR}")
-    endif()
+    install(
+      TARGETS png_shared
+      EXPORT "${TARGETS_EXPORT_NAME}"
+      LIBRARY DESTINATION "lib"
+      ARCHIVE DESTINATION "lib"
+      RUNTIME DESTINATION "bin"
+      INCLUDES DESTINATION "${INCLUDE_INSTALL_DIR}"
+    )
   endif()
 
   if(PNG_STATIC)
-    if(NOT WIN32 OR CYGWIN OR MINGW)
-      create_symlink(libpng${CMAKE_STATIC_LIBRARY_SUFFIX} TARGET png_static)
-      install(FILES "$<TARGET_LINKER_FILE_DIR:png_static>/libpng${CMAKE_STATIC_LIBRARY_SUFFIX}"
-              DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    install(
+      TARGETS png_static
+      EXPORT "${TARGETS_EXPORT_NAME}"
+      LIBRARY DESTINATION "lib"
+      ARCHIVE DESTINATION "lib"
+      RUNTIME DESTINATION "bin"
+      INCLUDES DESTINATION "${INCLUDE_INSTALL_DIR}"
+    )
+  endif()
+
+  install(
+    FILES ${libpng_public_hdrs}
+    DESTINATION "${INCLUDE_INSTALL_DIR}"
+  )
+
+  install(
+    FILES "${PROJECT_CONFIG}" "${VERSION_CONFIG}"
+    DESTINATION "${CONFIG_INSTALL_DIR}"
+  )
+else()
+  # libpng is a library so default to 'lib'
+  if(NOT DEFINED CMAKE_INSTALL_LIBDIR)
+    set(CMAKE_INSTALL_LIBDIR lib)
+  endif()
+
+  # Create pkgconfig files.
+  # We use the same files like ./configure, so we have to set its vars.
+  # Only do this on Windows for Cygwin - the files don't make much sense
+  # outside of a UNIX look-alike.
+  if(NOT WIN32 OR CYGWIN OR MINGW)
+    set(prefix "${CMAKE_INSTALL_PREFIX}")
+    set(exec_prefix "${CMAKE_INSTALL_PREFIX}")
+    set(libdir "${CMAKE_INSTALL_FULL_LIBDIR}")
+    set(includedir "${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+    set(LIBS "-lz -lm")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libpng.pc.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}.pc"
+                     @ONLY)
+    create_symlink(libpng.pc FILE libpng${PNGLIB_ABI_VERSION}.pc)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libpng-config.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
+                   @ONLY)
+    create_symlink(libpng-config FILE libpng${PNGLIB_ABI_VERSION}-config)
+  endif()
+
+  # Install.
+  if(NOT SKIP_INSTALL_LIBRARIES AND NOT SKIP_INSTALL_ALL)
+    install(TARGETS ${PNG_LIBRARY_TARGETS}
+            EXPORT libpng
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+            LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+            FRAMEWORK DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+
+    if(PNG_SHARED)
+      # Create a symlink for libpng.dll.a => libpng16.dll.a on Cygwin
+      if(NOT WIN32 OR CYGWIN OR MINGW)
+        create_symlink(libpng${CMAKE_SHARED_LIBRARY_SUFFIX} TARGET png_shared)
+        install(FILES "$<TARGET_LINKER_FILE_DIR:png_shared>/libpng${CMAKE_SHARED_LIBRARY_SUFFIX}"
+                DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+      endif()
+    endif()
+
+    if(PNG_STATIC)
+      if(NOT WIN32 OR CYGWIN OR MINGW)
+        create_symlink(libpng${CMAKE_STATIC_LIBRARY_SUFFIX} TARGET png_static)
+        install(FILES "$<TARGET_LINKER_FILE_DIR:png_static>/libpng${CMAKE_STATIC_LIBRARY_SUFFIX}"
+                DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+      endif()
     endif()
   endif()
-endif()
 
-if(NOT SKIP_INSTALL_HEADERS AND NOT SKIP_INSTALL_ALL)
-  install(FILES ${libpng_public_hdrs}
-          DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
-  install(FILES ${libpng_public_hdrs}
-          DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/libpng${PNGLIB_ABI_VERSION}")
-endif()
-if(NOT SKIP_INSTALL_EXECUTABLES AND NOT SKIP_INSTALL_ALL)
-  if(NOT WIN32 OR CYGWIN OR MINGW)
-    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng-config"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  if(NOT SKIP_INSTALL_HEADERS AND NOT SKIP_INSTALL_ALL)
+    install(FILES ${libpng_public_hdrs}
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    install(FILES ${libpng_public_hdrs}
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/libpng${PNGLIB_ABI_VERSION}")
   endif()
-endif()
-
-if(NOT SKIP_INSTALL_PROGRAMS AND NOT SKIP_INSTALL_ALL)
-  install(TARGETS ${PNG_BIN_TARGETS}
-          RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-endif()
-
-if(NOT SKIP_INSTALL_FILES AND NOT SKIP_INSTALL_ALL)
-  # Install the man pages.
-  install(FILES libpng.3 libpngpf.3
-          DESTINATION "${CMAKE_INSTALL_MANDIR}/man3")
-  install(FILES png.5
-          DESTINATION "${CMAKE_INSTALL_MANDIR}/man5")
-  # Install the pkg-config files.
-  if(NOT CMAKE_HOST_WIN32 OR CYGWIN OR MINGW)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libpng.pc"
-            DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
-    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng-config"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}")
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}.pc"
-            DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
-    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
-            DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  if(NOT SKIP_INSTALL_EXECUTABLES AND NOT SKIP_INSTALL_ALL)
+    if(NOT WIN32 OR CYGWIN OR MINGW)
+      install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng-config"
+              DESTINATION "${CMAKE_INSTALL_BINDIR}")
+      install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
+              DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
   endif()
-endif()
 
-# Create an export file that CMake users can include() to import our targets.
-if(NOT SKIP_INSTALL_EXPORT AND NOT SKIP_INSTALL_ALL)
-  install(EXPORT libpng
-          DESTINATION "${CMAKE_INSTALL_LIBDIR}/libpng"
-          FILE libpng${PNGLIB_ABI_VERSION}.cmake)
+  if(NOT SKIP_INSTALL_PROGRAMS AND NOT SKIP_INSTALL_ALL)
+    install(TARGETS ${PNG_BIN_TARGETS}
+            RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+  endif()
+
+  if(NOT SKIP_INSTALL_FILES AND NOT SKIP_INSTALL_ALL)
+    # Install the man pages.
+    install(FILES libpng.3 libpngpf.3
+            DESTINATION "${CMAKE_INSTALL_MANDIR}/man3")
+    install(FILES png.5
+            DESTINATION "${CMAKE_INSTALL_MANDIR}/man5")
+    # Install the pkg-config files.
+    if(NOT CMAKE_HOST_WIN32 OR CYGWIN OR MINGW)
+      install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libpng.pc"
+              DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+      install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng-config"
+              DESTINATION "${CMAKE_INSTALL_BINDIR}")
+      install(FILES "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}.pc"
+              DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig")
+      install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/libpng${PNGLIB_ABI_VERSION}-config"
+              DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+  endif()
+
+  # Create an export file that CMake users can include() to import our targets.
+  if(NOT SKIP_INSTALL_EXPORT AND NOT SKIP_INSTALL_ALL)
+    install(EXPORT libpng
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/libpng"
+            FILE libpng${PNGLIB_ABI_VERSION}.cmake)
 endif()
 
 # Create a CMake Config File that can be used via find_package(PNG CONFIG)
@@ -1135,8 +1201,9 @@ if(NOT SKIP_INSTALL_CONFIG_FILE AND NOT SKIP_INSTALL_ALL)
   install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/scripts/cmake/PNGConfig.cmake"
                 "${CMAKE_CURRENT_BINARY_DIR}/PNGConfigVersion.cmake"
           DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/PNG")
-endif()
+  endif()
 
-# TODO: Create MSVC import lib for MinGW-compiled shared lib.
-# pexports libpng.dll > libpng.def
-# lib /def:libpng.def /machine:x86
+  # TODO: Create MSVC import lib for MinGW-compiled shared lib.
+  # pexports libpng.dll > libpng.def
+  # lib /def:libpng.def /machine:x86
+endif()
